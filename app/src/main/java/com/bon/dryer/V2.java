@@ -533,9 +533,9 @@ final class V2 {
         // 그 밖의 설정값
         String[][] enums = {
                 {"진행 단계", "processState"}, {"진행 단계", "ProcessState"},
-                {"건조 정도", "dryLevel"}, {"건조 정도", "DryLevel"},
+                {"건조정도", "dryLevel"}, {"건조정도", "DryLevel"},
                 {"온도", "tempControl"}, {"온도", "TempControl"}, {"온도", "temp"},
-                {"절약 모드", "ecoHybrid"}, {"절약 모드", "EcoHybrid"},
+                {"절약건조", "ecoHybrid"}, {"절약건조", "EcoHybrid"},
         };
         java.util.HashSet<String> used = new java.util.HashSet<>();
         for (String[] e : enums) {
@@ -543,9 +543,28 @@ final class V2 {
             String v = enumName(mv, snap, e[1], lang);
             if (v != null) { out.add(new Item(e[0], v)); used.add(e[0]); }
         }
-        // 켜져 있는 부가 옵션 (구형: Option1~3 비트)
-        String opts = bitOptions(mv, snap, lang);
-        if (opts != null) out.add(new Item("옵션", opts));
+        // 구형: Option1~3 비트. 구김방지는 원본 앱처럼 켜짐/꺼짐으로, 나머지는 켜진 것만 표시
+        Map<String, Integer> bitsOn = bitValues(mv, snap);
+        String crease = null;
+        for (Map.Entry<String, Integer> e : bitsOn.entrySet()) {
+            String n = e.getKey();
+            if (n.contains("Crease") || n.contains("Wrinkle")) crease = e.getValue() != 0 ? "켜짐" : "꺼짐";
+        }
+        if (crease != null) out.add(new Item("구김방지", crease));
+        List<String> others = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : bitsOn.entrySet()) {
+            String n = e.getKey();
+            if (e.getValue() == 0 || n.contains("Crease") || n.contains("Wrinkle") || n.startsWith("Door")
+                    || n.contains("Detergent") || n.contains("Softener") || n.contains("Remote")
+                    || n.contains("Reservation") || n.contains("DelayStart")) continue;
+            String label = OPTION_NAMES.get(n);
+            if (label == null) {
+                String t = lang.get(n);
+                label = t != null ? clean(t) : n.replaceAll("([a-z])([A-Z])", "$1 $2");
+            }
+            if (!others.contains(label)) others.add(label);
+        }
+        if (!others.isEmpty()) out.add(new Item("켜진 옵션", String.join(", ", others)));
         if (out.isEmpty()) out.add(new Item("정보", "이 건조기에서는 추가 정보를 찾지 못했어요"));
         return out;
     }
@@ -571,9 +590,9 @@ final class V2 {
         OPTION_NAMES.put("TimeDry", "시간 건조");
     }
 
-    /** 옵션 비트 중 켜진(1) 것의 이름을 모은다. 켜진 옵션이 없으면 null(표시 안 함) */
-    private static String bitOptions(JSONObject mv, JSONObject snap, Map<String, String> lang) {
-        List<String> on = new ArrayList<>();
+    /** Option1~3 비트 정의를 풀어 {옵션 이름: 값}을 만든다. 정의와 원래 값은 로그에 남긴다(가전 상태라 개인정보 없음). */
+    private static Map<String, Integer> bitValues(JSONObject mv, JSONObject snap) {
+        Map<String, Integer> out = new LinkedHashMap<>();
         Iterator<String> keys = mv.keys();
         List<String> optKeys = new ArrayList<>();
         while (keys.hasNext()) {
@@ -587,23 +606,19 @@ final class V2 {
             if (bits == null || !"bit".equalsIgnoreCase(def.optString("type"))) continue;
             long raw;
             try { raw = Long.parseLong(snap.optString(k, "0")); } catch (Exception e) { continue; }
+            StringBuilder lg = new StringBuilder(k + "=" + raw + " 정의:");
             for (int i = 0; i < bits.length(); i++) {
                 JSONObject b = bits.optJSONObject(i);
                 if (b == null) continue;
                 String name = b.optString("value");
-                if (name.isEmpty() || name.startsWith("Door") || name.contains("Detergent") || name.contains("Softener")) continue;
                 int start = b.optInt("startbit"), len = b.optInt("length", 1);
-                long v = (raw >> start) & ((1L << len) - 1);
-                if (v == 0) continue;
-                String label = OPTION_NAMES.get(name);
-                if (label == null) {
-                    String t = lang.get(name);
-                    label = t != null ? clean(t) : name.replaceAll("([a-z])([A-Z])", "$1 $2");
-                }
-                if (!on.contains(label)) on.add(label);
+                int v = (int) ((raw >> start) & ((1L << len) - 1));
+                lg.append(' ').append(name).append('@').append(start).append(len > 1 ? "+" + len : "").append('=').append(v);
+                if (!name.isEmpty()) out.put(name, v);
             }
+            log(lg.toString());
         }
-        return on.isEmpty() ? null : String.join(", ", on);
+        return out;
     }
 
     private static String refKey(JSONObject mv, JSONObject cfg, String[] cfgKeys, String[] fallback) {
