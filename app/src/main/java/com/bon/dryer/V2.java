@@ -95,7 +95,7 @@ final class V2 {
     void logout() {
         sp.edit().clear().apply();
         File[] fs = ctx.getFilesDir().listFiles();
-        if (fs != null) for (File f : fs) if (f.getName().startsWith("v2_")) //noinspection ResultOfMethodCallIgnored
+        if (fs != null) for (File f : fs) if (f.getName().startsWith("v2")) //noinspection ResultOfMethodCallIgnored
             f.delete();
     }
 
@@ -371,14 +371,10 @@ final class V2 {
         if (dev == null) throw new V2Exception("이 계정에서 건조기를 찾지 못했어요");
         boolean v1 = !"thinq2".equalsIgnoreCase(dev.optString("platformType", "thinq2"));
 
-        JSONObject model = loadJson(dev.optString("modelJsonUri", dev.optString("modelJsonUrl", "")));
-        if (model.optJSONObject("dryer") != null && model.optJSONObject("dryer").has("MonitoringValue")) {
-            model = model.getJSONObject("dryer");
-        }
+        JSONObject[] ml = compactModel(dev, result);
+        JSONObject model = ml[0];
         Map<String, String> lang = new java.util.HashMap<>();
-        addLang(lang, loadJson(result.optString("langPackCommonUri", "")));
-        addLang(lang, loadJson(dev.optString("langPackProductTypeUri", dev.optString("langPackProductTypeUrl", ""))));
-        addLang(lang, loadJson(dev.optString("langPackModelUri", dev.optString("langPackModelUrl", ""))));
+        addLang(lang, new JSONObject().put("pack", ml[1]));
 
         JSONObject snap;
         if (v1) {
@@ -709,21 +705,118 @@ final class V2 {
         }
     }
 
-    /** 모델 정보·언어팩은 바뀌지 않으니 파일로 보관해 두고 다시 받지 않는다 */
-    private JSONObject loadJson(String url) {
+    /**
+     * 모델 정의와 언어팩(합쳐 1MB 이상)을 처음 한 번만 받아, 화면에 쓰는 항목과 이름만 남긴
+     * 작은 캐시(수 KB)로 저장한다. 다음부터는 이 캐시만 읽어서 메모리를 거의 쓰지 않는다.
+     * @return {모델(필요한 부분만), 이름표(라벨→한글)}
+     */
+    private JSONObject[] compactModel(JSONObject dev, JSONObject dash) throws Exception {
+        String mUrl = dev.optString("modelJsonUri", dev.optString("modelJsonUrl", ""));
+        String[] langUrls = {
+                dash == null ? "" : dash.optString("langPackCommonUri", ""),
+                dev.optString("langPackProductTypeUri", dev.optString("langPackProductTypeUrl", "")),
+                dev.optString("langPackModelUri", dev.optString("langPackModelUrl", ""))};
+        // 주소의 서명 값은 바뀔 수 있으니 '?' 앞까지만으로 캐시 이름을 만든다
+        StringBuilder key = new StringBuilder(noQuery(mUrl));
+        for (String u : langUrls) key.append('|').append(noQuery(u));
+        File f = new File(ctx.getFilesDir(), "v2c_" + sha256(key.toString()).substring(0, 24) + ".json");
+        if (f.exists()) {
+            try {
+                JSONObject c = new JSONObject(readAll(new FileInputStream(f)));
+                return new JSONObject[]{c.getJSONObject("m"), c.getJSONObject("l")};
+            } catch (Exception ignored) { }
+        }
+        JSONObject full = fetchJson(mUrl);
+        if (full.optJSONObject("dryer") != null && full.optJSONObject("dryer").has("MonitoringValue")) {
+            full = full.getJSONObject("dryer");
+        }
+        // 1) 필요한 부분만 남긴 모델
+        JSONObject m = new JSONObject();
+        String valKey = full.has("MonitoringValue") ? "MonitoringValue" : "Value";
+        JSONObject vals = full.optJSONObject(valKey);
+        for (String k : new String[]{"Monitoring", "Config", valKey}) if (full.has(k)) m.put(k, full.get(k));
+        java.util.Set<String> labels = new java.util.HashSet<>();
+        if (vals != null) {
+            Iterator<String> it = vals.keys();
+            while (it.hasNext()) {
+                JSONObject def = vals.optJSONObject(it.next());
+                if (def == null) continue;
+                String ref = def.optString("ref", "");
+                JSONArray optArr = def.optJSONArray("option");
+                if (ref.isEmpty() && optArr != null && "reference".equalsIgnoreCase(def.optString("type"))) ref = optArr.optString(0, "");
+                if (!ref.isEmpty() && full.optJSONObject(ref) != null && !m.has(ref)) {
+                    JSONObject table = full.getJSONObject(ref), slim = new JSONObject();
+                    Iterator<String> ti = table.keys();
+                    while (ti.hasNext()) {
+                        String id = ti.next();
+                        JSONObject e = table.optJSONObject(id);
+                        if (e == null) continue;
+                        JSONObject se = new JSONObject();
+                        for (String fk : new String[]{"name", "label", "_comment"}) if (e.has(fk)) se.put(fk, e.opt(fk));
+                        slim.put(id, se);
+                        labels.add(e.optString("name", e.optString("label", "")));
+                    }
+                    m.put(ref, slim);
+                }
+                collectLabels(def.opt("option"), labels);
+                JSONObject vm = def.optJSONObject("valueMapping");
+                if (vm != null) {
+                    Iterator<String> vi = vm.keys();
+                    while (vi.hasNext()) {
+                        JSONObject e = vm.optJSONObject(vi.next());
+                        if (e != null) labels.add(e.optString("label", ""));
+                    }
+                }
+            }
+        }
+        full = null;   // 큰 원본은 바로 버린다
+        // 2) 언어팩에서 쓰는 이름만 (뒤 언어팩이 앞 것을 덮어씀: 공통 → 제품 → 모델)
+        JSONObject l = new JSONObject();
+        for (String u : langUrls) {
+            JSONObject pack = fetchJson(u).optJSONObject("pack");
+            if (pack == null) continue;
+            for (String lb : labels) if (!lb.isEmpty() && pack.has(lb)) l.put(lb, pack.optString(lb));
+        }
+        try (FileOutputStream fo = new FileOutputStream(f)) {
+            fo.write(new JSONObject().put("m", m).put("l", l).toString().getBytes(StandardCharsets.UTF_8));
+        }
+        // 이전 버전이 남긴 큰 원본 캐시 정리
+        File[] old = ctx.getFilesDir().listFiles();
+        if (old != null) for (File o : old) if (o.getName().startsWith("v2_")) //noinspection ResultOfMethodCallIgnored
+            o.delete();
+        log("모델·언어팩 요약 캐시 생성: 이름 " + l.length() + "개, " + f.length() + "바이트");
+        return new JSONObject[]{m, l};
+    }
+
+    /** 옵션 값에서 '@…' 라벨과 비트 옵션 이름을 모은다 */
+    private static void collectLabels(Object opt, java.util.Set<String> out) {
+        if (opt instanceof JSONObject) {
+            JSONObject o = (JSONObject) opt;
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                Object v = o.opt(it.next());
+                if (v instanceof String) out.add((String) v);
+            }
+        } else if (opt instanceof JSONArray) {
+            JSONArray a = (JSONArray) opt;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject b = a.optJSONObject(i);
+                if (b != null) out.add(b.optString("value", ""));
+            }
+        }
+    }
+
+    private static String noQuery(String u) {
+        int q = u == null ? -1 : u.indexOf('?');
+        return u == null ? "" : q > 0 ? u.substring(0, q) : u;
+    }
+
+    private static JSONObject fetchJson(String url) {
         if (url == null || url.isEmpty()) return new JSONObject();
-        File f = new File(ctx.getFilesDir(), "v2_" + sha256(url).substring(0, 24) + ".json");
-        try {
-            if (f.exists()) return new JSONObject(readAll(new FileInputStream(f)));
-        } catch (Exception ignored) { }
         try {
             String s = http("model", "GET", url, null, null);
-            if (s.startsWith("﻿")) s = s.substring(1);
-            JSONObject j = new JSONObject(s);
-            try (FileOutputStream fo = new FileOutputStream(f)) {
-                fo.write(s.getBytes(StandardCharsets.UTF_8));
-            }
-            return j;
+            if (s.startsWith("\uFEFF")) s = s.substring(1);
+            return new JSONObject(s);
         } catch (Exception e) {
             return new JSONObject();
         }
