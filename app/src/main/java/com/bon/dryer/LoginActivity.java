@@ -11,7 +11,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -88,14 +90,36 @@ public class LoginActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String u = r.getUrl().toString();
+                V2.nav("이동", u);
                 if (check(u)) return true;
-                // http(s)가 아닌 앱 전용 주소는 열지 않는다
-                return !(u.startsWith("http://") || u.startsWith("https://"));
+                boolean web = u.startsWith("http://") || u.startsWith("https://");
+                if (!web) V2.log("앱 전용 주소라 열지 않음 (로그인 결과 아님)");
+                return !web;
             }
 
             @Override
             public void onPageStarted(WebView v, String u, Bitmap f) {
+                V2.nav("열림", u);
                 check(u);
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String u) {
+                V2.nav("완료", u);
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) {
+                    V2.nav("페이지 오류 " + e.getErrorCode() + " " + e.getDescription(), r.getUrl().toString());
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse resp) {
+                if (r.isForMainFrame()) {
+                    V2.nav("페이지 HTTP " + resp.getStatusCode(), r.getUrl().toString());
+                }
             }
         });
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -108,8 +132,12 @@ public class LoginActivity extends Activity {
     private boolean check(String u) {
         if (done || u == null) return false;
         String base = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
+        java.util.Map<String, String> p = V2.query(u);
+        boolean web = u.startsWith("http://") || u.startsWith("https://");
         boolean hit = base.equals(callback) || base.endsWith("/login/iabClose")
-                || (u.contains("refresh_token=") && u.contains("iabClose"));
+                || p.containsKey("refresh_token")
+                // 앱 전용 주소(lgaccount.lgsmartthinq:/ 등)로 인증 코드가 돌아오는 경우
+                || (!web && p.containsKey("code"));
         if (!hit) return false;
         done = true;
         V2.log("로그인 페이지 → 결과 주소 도착");

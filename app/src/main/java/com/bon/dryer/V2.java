@@ -172,7 +172,7 @@ final class V2 {
         }
     }
 
-    private static Map<String, String> query(String url) {
+    static Map<String, String> query(String url) {
         Map<String, String> m = new LinkedHashMap<>();
         int qi = url.indexOf('?');
         if (qi < 0) return m;
@@ -556,7 +556,9 @@ final class V2 {
             } else if ("dashboard".equals(step)) {
                 log(step + " " + method + " " + url + " → " + code + " " + summarizeDashboard(s));
             } else if ("gateway".equals(step)) {
-                log(step + " " + method + " " + url + " → " + code + " " + safe(s, 0));
+                String rc = "";
+                try { rc = new JSONObject(s).optString("resultCode"); } catch (Exception ignored) { }
+                log(step + " " + method + " " + url + " → " + code + " resultCode=" + rc);
             } else {
                 log(step + " " + method + " " + url + " → " + code + " " + safe(s, 400));
             }
@@ -677,6 +679,22 @@ final class V2 {
         String t = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         LOG.addLast(t + " " + mask(line));
         while (LOG.size() > 80) LOG.removeFirst();
+    }
+
+    /** 페이지 주소를 값 없이 기록: scheme://host/path ?[항목 이름] */
+    static void nav(String what, String url) {
+        if (url == null) { log(what + " (주소 없음)"); return; }
+        String u = url;
+        String keys = "";
+        int q = u.indexOf('?');
+        if (q >= 0) {
+            keys = " ?" + query(u).keySet();
+            u = u.substring(0, q);
+        }
+        int h = u.indexOf('#');
+        if (h >= 0) u = u.substring(0, h);
+        if (u.length() > 120) u = u.substring(0, 120) + "…";
+        log(what + " " + u + keys);
     }
 
     static synchronized String logText(Context c) {
