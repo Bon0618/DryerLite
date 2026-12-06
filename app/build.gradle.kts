@@ -10,8 +10,8 @@ android {
         applicationId = "com.bon.dryer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.5.1"
+        versionCode = 13
+        versionName = "1.5.2"
     }
 
     // 서명 키는 저장소에 두지 않는다. GitHub Actions가 시크릿(KEYSTORE_BASE64, KEYSTORE_PASSWORD)에서

@@ -80,7 +80,12 @@ final class V2 {
     boolean loggedIn() { return !sp.getString("refresh", "").isEmpty(); }
     String account() { return sp.getString("account", ""); }
     long lastFetch() { return sp.getLong("lastFetch", 0); }
-    long waitMs() { return Math.max(0, lastFetch() + MIN_INTERVAL_MS - System.currentTimeMillis()); }
+    static final long BLOCK_BACKOFF_MS = 6 * 3600_000L;   // LG가 거절(9006/9012)하면 6시간 쉰다
+    long blockedUntil() { return sp.getLong("blockedUntil", 0); }
+    long waitMs() {
+        long now = System.currentTimeMillis();
+        return Math.max(0, Math.max(lastFetch() + MIN_INTERVAL_MS, blockedUntil()) - now);
+    }
     boolean fetchedForRun() { return sp.getBoolean("fetchedForRun", false); }
     void fetchedForRun(boolean v) { sp.edit().putBoolean("fetchedForRun", v).apply(); }
     String cachedItems() { return sp.getString("items", ""); }
@@ -320,6 +325,11 @@ final class V2 {
     }
 
     private List<Item> fetch0(String preferAlias, boolean force, boolean running) throws Exception {
+        long bu = blockedUntil();
+        if (System.currentTimeMillis() < bu) {
+            throw new V2Exception("LG가 접속을 거절해서 쉬는 중이에요. "
+                    + new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date(bu)) + " 이후에 다시 받을 수 있어요.");
+        }
         long since = System.currentTimeMillis() - lastFetch();
         if (since < (force ? MIN_INTERVAL_MS : AUTO_INTERVAL_MS)) {
             throw new V2Exception("LG 차단을 피하려고 5분에 한 번만 받아요. "
@@ -337,8 +347,11 @@ final class V2 {
                 throw new V2Exception("LG 인증이 만료됐어요. 잠시 후 다시 시도하거나 다시 로그인해 주세요.");
             }
             if ("9006".equals(code) || "9012".equals(code)) {
-                sp.edit().remove("userNo").apply();   // 다음엔 새 클라이언트 ID로
-                throw new V2Exception("LG가 이 방식의 접속을 거부했어요 (" + code + "). 나중에 다시 시도해 주세요.");
+                long until = System.currentTimeMillis() + BLOCK_BACKOFF_MS;
+                // 다음엔 새 클라이언트 ID로 (wideq와 같은 대응), 그리고 6시간 동안 요청하지 않는다
+                sp.edit().remove("userNo").putLong("blockedUntil", until).apply();
+                throw new V2Exception("LG가 비공식 접속을 거절했어요 (" + code + "). 계정이 막히지 않도록 "
+                        + new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date(until)) + "까지 쉬었다가 다시 받아요.");
             }
             throw new V2Exception("LG 서버 오류 (" + code + ")");
         }

@@ -694,7 +694,8 @@ public class MainActivity extends Activity {
         boolean on = !v2Busy && w == 0;
         v2Btn.setEnabled(on);
         v2Btn.setAlpha(on ? 1f : 0.5f);
-        ((TextView) v2Btn).setText(v2Busy ? "받는 중…" : w > 0 ? ((w + 59_999) / 60_000) + "분 뒤 다시 받을 수 있어요" : "다시 받기");
+        String wait = w >= 3600_000L ? (w / 3600_000L) + "시간 " + ((w % 3600_000L) / 60_000) + "분" : ((w + 59_999) / 60_000) + "분";
+        ((TextView) v2Btn).setText(v2Busy ? "받는 중…" : w > 0 ? wait + " 뒤 다시 받을 수 있어요" : "다시 받기");
         if (w > 0 && !v2Busy) {
             ui.removeCallbacks(v2Tick);
             ui.postDelayed(v2Tick, Math.min(w, 30_000));
@@ -712,6 +713,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (v2.fetchedForRun()) return;
+        if (System.currentTimeMillis() < v2.blockedUntil()) return;
         if (System.currentTimeMillis() - v2.lastFetch() < V2.AUTO_INTERVAL_MS) return;
         fetchV2(false);
     }
