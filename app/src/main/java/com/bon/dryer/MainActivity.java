@@ -65,6 +65,11 @@ public class MainActivity extends Activity {
     private final List<View> commandButtons = new ArrayList<>();
     private Dryer.Profile profile;
     private Dryer.Status lastStatus;
+    private V2 v2;
+    private LinearLayout v2Box;
+    private TextView v2Note;
+    private View v2Btn;
+    private boolean v2Busy;
 
     private final Runnable autoRefresh = new Runnable() {
         @Override public void run() {
@@ -77,6 +82,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = new Prefs(this);
+        v2 = new V2(this);
         night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         cBg = night ? 0xFF111214 : 0xFFF4F5F8;
@@ -314,6 +320,9 @@ public class MainActivity extends Activity {
         st.addView(tUpdated, lp(0, 8, 0, 0));
         col.addView(st, lp(0, 12, 0, 0));
 
+        // 추가 정보 카드 (비공식)
+        col.addView(buildV2Card(), lp(0, 12, 0, 0));
+
         // 조작 카드
         LinearLayout ctl = card();
         ctl.addView(label("조작"));
@@ -483,6 +492,7 @@ public class MainActivity extends Activity {
                     if (isFinishing() || tState == null) return;
                     render(s, System.currentTimeMillis(), false);
                     if (manual) setMsg("", false);
+                    maybeAutoV2(s);
                 });
             } catch (Exception e) {
                 String m = Api.friendly(e);
@@ -591,7 +601,8 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 설정 메뉴
 
     private void settingsMenu() {
-        String[] items = {"지금 새로고침", "건조기 다시 선택", "기능 정보 다시 받기", "토큰 다시 입력(초기화)"};
+        String[] items = {"지금 새로고침", "건조기 다시 선택", "기능 정보 다시 받기", "토큰 다시 입력(초기화)",
+                v2.loggedIn() ? "추가 정보 로그아웃" : "추가 정보 켜기(LG 로그인)"};
         new AlertDialog.Builder(this)
                 .setItems(items, (d, w) -> {
                     switch (w) {
@@ -608,8 +619,182 @@ public class MainActivity extends Activity {
                                     })
                                     .setNegativeButton("취소", null).show();
                             break;
+                        case 4:
+                            if (v2.loggedIn()) { v2.logout(); show(); toast("추가 정보 연결을 해제했어요"); }
+                            else v2LoginDialog();
+                            break;
                     }
                 }).show();
+    }
+
+    // ---------------------------------------------------------------- 추가 정보 (비공식)
+
+    private View buildV2Card() {
+        LinearLayout c = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(label("추가 정보"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView tag = sub("비공식");
+        tag.setTextSize(12);
+        head.addView(tag);
+        c.addView(head);
+        v2Box = new LinearLayout(this);
+        v2Box.setOrientation(LinearLayout.VERTICAL);
+        c.addView(v2Box, lp(0, 8, 0, 0));
+        v2Note = sub("");
+        v2Note.setTextSize(13);
+        c.addView(v2Note, lp(0, 6, 0, 0));
+        if (!v2.loggedIn()) {
+            v2Note.setText("코스·건조 정도 같은 정보는 공식 API에 없어서, ThinQ 앱이 쓰는 서버에 LG 계정으로 로그인해 받아와요. "
+                    + "LG가 막을 수 있는 비공식 방식이고, 차단을 피하려고 5분에 한 번만 받아요.");
+            v2Btn = button("켜기 (LG 계정 로그인)", false, v -> v2LoginDialog());
+        } else {
+            v2Btn = button("다시 받기", false, v -> fetchV2(true));
+            renderV2Cached();
+        }
+        c.addView(v2Btn, lp(0, 10, 0, 0));
+        return c;
+    }
+
+    private void renderV2Cached() {
+        String cached = v2.cachedItems();
+        if (cached.isEmpty()) {
+            setV2Items(null);
+            v2Note.setText("건조가 시작되면 자동으로 받아와요. 지금 보려면 '다시 받기'를 누르세요.");
+        } else {
+            setV2Items(V2.parseCached(cached));
+            String t = new SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(new Date(v2.cachedAt()));
+            boolean running = lastStatus != null && (Dryer.active(lastStatus.state) || "PAUSE".equals(lastStatus.state));
+            v2Note.setText(t + " 기준" + (v2.cachedWhileRunning() && !running ? " (지난 건조)" : ""));
+        }
+        updateV2Button();
+    }
+
+    private void setV2Items(List<V2.Item> items) {
+        v2Box.removeAllViews();
+        if (items == null) return;
+        for (V2.Item it : items) {
+            LinearLayout row = new LinearLayout(this);
+            TextView l = sub(it.label);
+            l.setTextSize(15);
+            row.addView(l, new LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView v = body(it.value);
+            v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            row.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            v2Box.addView(row, lp(0, 4, 0, 0));
+        }
+    }
+
+    private void updateV2Button() {
+        if (v2Btn == null || !v2.loggedIn()) return;
+        long w = v2.waitMs();
+        boolean on = !v2Busy && w == 0;
+        v2Btn.setEnabled(on);
+        v2Btn.setAlpha(on ? 1f : 0.5f);
+        ((TextView) v2Btn).setText(v2Busy ? "받는 중…" : w > 0 ? ((w + 59_999) / 60_000) + "분 뒤 다시 받을 수 있어요" : "다시 받기");
+        if (w > 0 && !v2Busy) {
+            ui.removeCallbacks(v2Tick);
+            ui.postDelayed(v2Tick, Math.min(w, 30_000));
+        }
+    }
+
+    private final Runnable v2Tick = this::updateV2Button;
+
+    /** 건조가 시작되면 한 번만 자동으로 받는다 (LG 차단 방지) */
+    private void maybeAutoV2(Dryer.Status s) {
+        if (!v2.loggedIn() || v2Busy) return;
+        boolean running = Dryer.active(s.state) || "PAUSE".equals(s.state) || "RESERVED".equals(s.state);
+        if (!running) {
+            if (v2.fetchedForRun()) v2.fetchedForRun(false);
+            return;
+        }
+        if (v2.fetchedForRun()) return;
+        if (System.currentTimeMillis() - v2.lastFetch() < V2.AUTO_INTERVAL_MS) return;
+        fetchV2(false);
+    }
+
+    private void fetchV2(boolean manual) {
+        if (v2Busy) return;
+        v2Busy = true;
+        updateV2Button();
+        final String alias = prefs.deviceName();
+        final boolean running = lastStatus != null && (Dryer.active(lastStatus.state) || "PAUSE".equals(lastStatus.state));
+        io.execute(() -> {
+            try {
+                List<V2.Item> items = v2.fetch(alias, manual, running);
+                if (running) v2.fetchedForRun(true);
+                ui.post(() -> {
+                    v2Busy = false;
+                    if (v2Box == null || isFinishing()) return;
+                    setV2Items(items);
+                    v2Note.setText(new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date()) + " 기준");
+                    updateV2Button();
+                });
+            } catch (Exception e) {
+                String m = V2.friendly(e);
+                ui.post(() -> {
+                    v2Busy = false;
+                    if (v2Box == null || isFinishing()) return;
+                    if (!v2.loggedIn()) { show(); toast(m); return; }
+                    v2Note.setText(m);
+                    v2Note.setTextColor(cDanger);
+                    ui.postDelayed(() -> { if (v2Note != null) v2Note.setTextColor(cSub); }, 8000);
+                    updateV2Button();
+                });
+            }
+        });
+    }
+
+    private void v2LoginDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        TextView w = sub("ThinQ 앱과 같은 LG 계정(이메일)으로 로그인해요. 비밀번호는 저장하지 않고 로그인 토큰만 이 폰에 보관해요. "
+                + "LG가 언제든 막을 수 있는 비공식 방식이에요.");
+        w.setTextSize(13);
+        box.addView(w);
+        EditText id = input("LG 계정 이메일", false);
+        id.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        if (!v2.account().isEmpty()) id.setText(v2.account());
+        box.addView(id, lp(0, 12, 0, 0));
+        EditText pw = input("비밀번호", false);
+        box.addView(pw, lp(0, 8, 0, 0));
+        TextView msg = sub("");
+        msg.setTextColor(cDanger);
+        box.addView(msg, lp(0, 8, 0, 0));
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("추가 정보 켜기")
+                .setView(box)
+                .setPositiveButton("로그인", null)
+                .setNegativeButton("취소", null)
+                .create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String u = id.getText().toString().trim();
+            String p = pw.getText().toString();
+            if (u.isEmpty() || p.isEmpty()) { msg.setText("이메일과 비밀번호를 넣어 주세요."); return; }
+            v.setEnabled(false);
+            msg.setTextColor(cSub);
+            msg.setText("로그인하는 중…");
+            io.execute(() -> {
+                try {
+                    v2.login(u, p);
+                    ui.post(() -> {
+                        d.dismiss();
+                        toast("추가 정보를 켰어요");
+                        show();
+                        fetchV2(false);
+                    });
+                } catch (Exception e) {
+                    String m = V2.friendly(e);
+                    ui.post(() -> {
+                        v.setEnabled(true);
+                        msg.setTextColor(cDanger);
+                        msg.setText(m);
+                    });
+                }
+            });
+        }));
+        d.show();
     }
 
     private void askNotifyPermission() {
