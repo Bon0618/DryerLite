@@ -567,7 +567,7 @@ final class V2 {
         }
         JSONObject table = ref == null ? null : model.optJSONObject(ref);
         JSONObject entry = table == null ? null : table.optJSONObject(val);
-        if (entry == null) return pretty(val);
+        if (entry == null) return "0".equals(val) ? null : pretty(val);   // 0 = 선택 안 함
         String name = entry.optString("name", entry.optString("label", ""));
         String text = name.isEmpty() ? null : lang.get(name);
         if (text != null) return clean(text);
@@ -589,7 +589,10 @@ final class V2 {
         }
         if (label.contains("NOT_SELECTED") || label.endsWith("_NO_W")) return null;
         String text = label.isEmpty() ? null : lang.get(label);
-        if (text != null) return clean(text);
+        if (text != null) {
+            String t = clean(text);
+            return t.isEmpty() || "-".equals(t) ? null : t;
+        }
         return pretty(label.isEmpty() ? val : label);
     }
 
@@ -652,7 +655,8 @@ final class V2 {
             String r = http0(method, url, headers, body, step);
             return r;
         } catch (IOException e) {
-            log(step + " " + method + " " + url + " → 실패: " + e.getClass().getSimpleName() + " " + e.getMessage()
+            String lu = "model".equals(step) && url.indexOf('?') > 0 ? url.substring(0, url.indexOf('?')) + "?…" : url;
+            log(step + " " + method + " " + lu + " → 실패: " + e.getClass().getSimpleName() + " " + e.getMessage()
                     + " (" + (System.currentTimeMillis() - t0) + "ms)");
             throw e;
         }
@@ -675,7 +679,8 @@ final class V2 {
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String s = in == null ? "" : readAll(in);
             if ("model".equals(step)) {
-                log(step + " " + method + " " + url + " → " + code + " (" + s.length() + "자)");
+                int q = url.indexOf('?');
+                log(step + " " + method + " " + (q > 0 ? url.substring(0, q) + "?…" : url) + " → " + code + " (" + s.length() + "자)");
             } else if ("dashboard".equals(step)) {
                 log(step + " " + method + " " + url + " → " + code + " " + summarizeDashboard(s));
             } else if ("gateway".equals(step)) {
