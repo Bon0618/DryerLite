@@ -66,12 +66,6 @@ public class MainActivity extends Activity {
     private Dryer.Profile profile;
     private Dryer.Status lastStatus;
     private V2 v2;
-    private int usageYear;
-    private BarChart chart;
-    private TextView uYear, uTotal, uSel, uNote;
-    private double[] usageVals;
-    private String usageUnit = "회";
-    private boolean usageBusy;
     private LinearLayout v2Box;
     private TextView v2Note;
     private View v2Btn;
@@ -89,6 +83,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = new Prefs(this);
         v2 = new V2(this);
+        deleteSharedPreferences("usage");   // 삭제한 사용 기록 기능의 저장값 정리
         night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         cBg = night ? 0xFF111214 : 0xFFF4F5F8;
@@ -328,9 +323,6 @@ public class MainActivity extends Activity {
 
         // 추가 정보 카드 (비공식)
         col.addView(buildV2Card(), lp(0, 12, 0, 0));
-
-        // 사용 기록 카드 (공식 API)
-        col.addView(buildUsageCard(), lp(0, 12, 0, 0));
 
         // 조작 카드
         LinearLayout ctl = card();
@@ -616,14 +608,14 @@ public class MainActivity extends Activity {
                 .setItems(items, (d, w) -> {
                     switch (w) {
                         case 0: refresh(true); break;
-                        case 1: prefs.device("", "건조기", ""); usageSp().edit().clear().apply(); Checker.schedulePeriodic(this); show(); break;
+                        case 1: prefs.device("", "건조기", ""); Checker.schedulePeriodic(this); show(); break;
                         case 2: prefs.profile(""); loadProfile(); toast("기능 정보를 다시 받는 중이에요"); break;
                         case 3:
                             new AlertDialog.Builder(this)
                                     .setMessage("저장된 토큰과 건조기 선택을 지울까요?")
                                     .setPositiveButton("지우기", (dd, ww) -> {
                                         prefs.clearAll();
-                                        usageSp().edit().clear().apply();
+                                       
                                         Checker.schedulePeriodic(this);
                                         show();
                                     })
@@ -636,202 +628,6 @@ public class MainActivity extends Activity {
                         case 5: copyV2Log(); break;
                     }
                 }).show();
-    }
-
-    // ---------------------------------------------------------------- 사용 기록 (공식 API)
-
-    private View buildUsageCard() {
-        if (usageYear == 0) usageYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
-        LinearLayout c = card();
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(label("건조 사용 기록"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView tag = sub("공식");
-        tag.setTextSize(12);
-        head.addView(tag);
-        c.addView(head);
-
-        LinearLayout yr = new LinearLayout(this);
-        yr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView prev = arrow("‹", v -> { usageYear--; renderUsageCached(); loadUsage(false); });
-        uYear = new TextView(this);
-        uYear.setTextColor(cText);
-        uYear.setTextSize(17);
-        uYear.setGravity(Gravity.CENTER);
-        TextView next = arrow("›", v -> {
-            int now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
-            if (usageYear < now) { usageYear++; renderUsageCached(); loadUsage(false); }
-        });
-        yr.addView(prev);
-        yr.addView(uYear, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        yr.addView(next);
-        c.addView(yr, lp(0, 6, 0, 0));
-
-        uTotal = body("");
-        uTotal.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        c.addView(uTotal, lp(0, 4, 0, 0));
-        chart = new BarChart(this, night ? 0xFF4DB6AC : 0xFF26A69A, cPrimary, cTrack, cSub);
-        chart.setOnSelect(i -> showUsageSel(i));
-        c.addView(chart, lp(0, 8, 0, 0));
-        uSel = body("");
-        c.addView(uSel, lp(0, 4, 0, 0));
-        uNote = sub("");
-        uNote.setTextSize(13);
-        c.addView(uNote, lp(0, 6, 0, 0));
-        View b = button("다시 받기", false, v -> loadUsage(true));
-        c.addView(b, lp(0, 10, 0, 0));
-        renderUsageCached();
-        loadUsage(false);
-        return c;
-    }
-
-    private TextView arrow(String t, View.OnClickListener l) {
-        TextView a = new TextView(this);
-        a.setText(t);
-        a.setTextSize(26);
-        a.setTextColor(cPrimary);
-        a.setPadding(dp(16), 0, dp(16), dp(2));
-        a.setOnClickListener(l);
-        return a;
-    }
-
-    private android.content.SharedPreferences usageSp() {
-        return getSharedPreferences("usage", MODE_PRIVATE);
-    }
-
-    private void renderUsageCached() {
-        if (uYear == null) return;
-        uYear.setText(usageYear + "년");
-        String cached = usageSp().getString("y" + usageYear, "");
-        String unit = usageSp().getString("unit", "회");
-        usageUnit = unit;
-        double[] vals = new double[12];
-        boolean has = false;
-        if (!cached.isEmpty()) {
-            try {
-                JSONArray a = new JSONArray(cached);
-                for (int i = 0; i < 12 && i < a.length(); i++) vals[i] = a.optDouble(i, 0);
-                has = true;
-            } catch (Exception ignored) { }
-        }
-        usageVals = vals;
-        String[] labels = new String[12];
-        for (int i = 0; i < 12; i++) labels[i] = String.valueOf(i + 1);
-        chart.setData(vals, labels);
-        chart.setSelected(-1);
-        uSel.setText("");
-        if (has) {
-            double t = 0;
-            for (double v : vals) t += v;
-            uTotal.setText("일 년 사용량  " + BarChart.fmt(t) + unit);
-            long at = usageSp().getLong("t" + usageYear, 0);
-            uNote.setText(at > 0 ? new SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(new Date(at)) + " 기준 · 막대를 누르면 그 달 횟수를 보여줘요" : "");
-        } else {
-            uTotal.setText("");
-            String unsupported = usageSp().getString("unsupported", "");
-            uNote.setText(unsupported.isEmpty() ? "불러오는 중…" : unsupported);
-        }
-    }
-
-    private void showUsageSel(int i) {
-        if (usageVals == null || i < 0 || i >= usageVals.length) return;
-        uSel.setText((i + 1) + "월  " + BarChart.fmt(usageVals[i]) + usageUnit);
-    }
-
-    /** 공식 API로 월별 사용 기록을 받는다. 자동은 1시간에 한 번만. */
-    private void loadUsage(boolean force) {
-        if (usageBusy || !hasDevice()) return;
-        final int year = usageYear;
-        android.content.SharedPreferences up = usageSp();
-        long age = System.currentTimeMillis() - up.getLong("t" + year, 0);
-        int nowYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
-        boolean stale = up.getString("y" + year, "").isEmpty() || (year == nowYear && age > 3600_000L);
-        if (!force && !stale) return;
-        if (!force && !up.getString("unsupported", "").isEmpty()
-                && System.currentTimeMillis() - up.getLong("checkedAt", 0) < 24 * 3600_000L) return;
-        usageBusy = true;
-        if (uNote != null) uNote.setText("받는 중…");
-        final String id = prefs.deviceId();
-        io.execute(() -> {
-            String err = null;
-            try {
-                Api api = new Api(this);
-                // 1) 지원 항목 (하루 한 번)
-                String props = up.getString("props", "");
-                if (props.isEmpty() || force || System.currentTimeMillis() - up.getLong("checkedAt", 0) > 24 * 3600_000L) {
-                    JSONObject prof = api.energyProfile(id);
-                    JSONObject res = prof.optJSONObject("result");
-                    JSONArray arr = res == null ? null : res.optJSONArray("property");
-                    JSONArray names = new JSONArray();
-                    if (arr != null) for (int i = 0; i < arr.length(); i++) {
-                        Object o = arr.opt(i);
-                        if (o instanceof String) names.put(o);
-                        else if (o instanceof JSONObject) {
-                            String n = ((JSONObject) o).optString("property", ((JSONObject) o).optString("name", ""));
-                            if (!n.isEmpty()) names.put(n);
-                        }
-                    }
-                    props = names.toString();
-                    up.edit().putString("props", props).putLong("checkedAt", System.currentTimeMillis()).apply();
-                }
-                JSONArray names = new JSONArray(props);
-                if (names.length() == 0) {
-                    up.edit().putString("unsupported", "이 건조기는 LG 공식 API로 사용 기록을 주지 않아요. (로그에 확인 결과가 있어요)")
-                            .putLong("checkedAt", System.currentTimeMillis()).apply();
-                } else {
-                    // 2) 횟수 항목을 우선 고른다
-                    String prop = names.optString(0);
-                    for (int i = 0; i < names.length(); i++) {
-                        String n = names.optString(i).toLowerCase(Locale.ROOT);
-                        if (n.contains("count") || n.contains("cycle")) { prop = names.optString(i); break; }
-                    }
-                    String pl = prop.toLowerCase(Locale.ROOT);
-                    String unit = pl.contains("count") || pl.contains("cycle") ? "회" : pl.contains("energy") ? "Wh" : "";
-                    java.util.Calendar cal = java.util.Calendar.getInstance();
-                    int endMonth = year == cal.get(java.util.Calendar.YEAR) ? cal.get(java.util.Calendar.MONTH) + 1 : 12;
-                    JSONArray list = api.energyUsage(id, prop, "MONTHLY",
-                            String.format(Locale.US, "%04d01", year), String.format(Locale.US, "%04d%02d", year, endMonth));
-                    double[] vals = new double[12];
-                    for (int i = 0; i < list.length(); i++) {
-                        JSONObject it = list.optJSONObject(i);
-                        if (it == null) continue;
-                        int month = -1;
-                        java.util.Iterator<String> ks = it.keys();
-                        while (ks.hasNext()) {
-                            String k = ks.next();
-                            String v = it.optString(k, "");
-                            if (v.matches("\\d{6}(\\d{2})?") && v.startsWith(String.valueOf(year))) {
-                                month = Integer.parseInt(v.substring(4, 6));
-                            }
-                        }
-                        if (month < 1 || month > 12) month = i + 1;   // 날짜 항목이 없으면 순서대로
-                        vals[month - 1] += it.optDouble(prop, 0);
-                    }
-                    JSONArray out = new JSONArray();
-                    for (double v : vals) out.put(v);
-                    up.edit().putString("y" + year, out.toString()).putLong("t" + year, System.currentTimeMillis())
-                            .putString("unit", unit).remove("unsupported").apply();
-                }
-            } catch (Exception e) {
-                err = Api.friendly(e);
-                V2.log("사용 기록 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
-                if (e instanceof Api.ApiException) {
-                    String code = ((Api.ApiException) e).code;
-                    if (code.equals("1220") || code.equals("2201") || code.equals("1219") || code.equals("2101")
-                            || code.equals("1221") || code.equals("2202") || code.equals("1305") || code.equals("1309")) {
-                        up.edit().putString("unsupported", "이 건조기는 LG 공식 API로 사용 기록을 주지 않아요. (" + err + ")")
-                                .putLong("checkedAt", System.currentTimeMillis()).apply();
-                    }
-                }
-            }
-            final String fe = err;
-            ui.post(() -> {
-                usageBusy = false;
-                if (uNote == null || isFinishing()) return;
-                if (year == usageYear) renderUsageCached();
-                if (fe != null && usageSp().getString("unsupported", "").isEmpty()) uNote.setText(fe);
-            });
-        });
     }
 
     // ---------------------------------------------------------------- 추가 정보 (비공식)

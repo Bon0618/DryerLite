@@ -82,27 +82,6 @@ final class Api {
         return request("POST", "devices/" + deviceId + "/control", payload);
     }
 
-    /** 공식 API 에너지 프로필: 지원하는 사용 기록 항목 목록 */
-    JSONObject energyProfile(String deviceId) throws IOException, ApiException {
-        Object r = request("GET", "devices/energy/" + deviceId + "/profile", null);
-        V2.log("공식 에너지 프로필 → " + V2.safeAll(r == null ? "" : r.toString()));
-        return r instanceof JSONObject ? (JSONObject) r : new JSONObject();
-    }
-
-    /** 공식 API 사용 기록. period = MONTHLY(yyyyMM) 또는 DAILY(yyyyMMdd) */
-    JSONArray energyUsage(String deviceId, String property, String period, String start, String end)
-            throws IOException, ApiException {
-        Object r = request("GET", "devices/energy/" + deviceId + "/usage?property=" + property
-                + "&period=" + period + "&startDate=" + start + "&endDate=" + end, null);
-        JSONObject o = r instanceof JSONObject ? (JSONObject) r : null;
-        JSONObject res = o == null ? null : o.optJSONObject("result");
-        JSONArray list = res == null ? null : res.optJSONArray("dataList");
-        V2.log("공식 사용 기록 " + property + " " + period + " " + start + "~" + end + " → "
-                + (list == null ? "dataList 없음 " + V2.safeAll(r == null ? "" : r.toString()) : list.length() + "개, 예: "
-                + (list.length() > 0 ? list.optJSONObject(0) : "")));
-        return list == null ? new JSONArray() : list;
-    }
-
     private static String messageId() {
         UUID u = UUID.randomUUID();
         ByteBuffer b = ByteBuffer.allocate(16);
@@ -148,7 +127,6 @@ final class Api {
                 JSONObject err = json.optJSONObject("error");
                 String ec = err != null ? err.optString("code", String.valueOf(code)) : String.valueOf(code);
                 String em = err != null ? err.optString("message", "") : "";
-                if (path.startsWith("devices/energy")) V2.log("공식 API 오류 " + path.replaceAll("devices/energy/[^/]+/", "devices/energy/＊/") + " → HTTP " + code + " 코드 " + ec + " " + em);
                 throw new ApiException(ec, em);
             }
             return json.opt("response");

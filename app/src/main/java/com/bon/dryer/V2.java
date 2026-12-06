@@ -938,12 +938,6 @@ final class V2 {
         return out;
     }
 
-    /** 공식 API 응답용: 숫자·날짜·항목 이름은 남기고 문자열 값 중 개인정보로 보이는 것만 가린다 */
-    static String safeAll(String body) {
-        String t = mask(body == null ? "" : body);
-        return t.length() > 600 ? t.substring(0, 600) + "…" : t;
-    }
-
     private static String safeObj(JSONObject o, int depth) {
         StringBuilder sb = new StringBuilder("{");
         Iterator<String> it = o.keys();
