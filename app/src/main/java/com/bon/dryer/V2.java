@@ -121,6 +121,7 @@ final class V2 {
         sp.edit().putString("pendingCallback", callback)
                 .putString("pendingOauth", oauthBase(gw, new JSONObject()))
                 .putString("pendingThinq2", slash(gw.getString("thinq2Uri")))
+                .putString("pendingThinq1", slash(gw.optString("thinq1Uri", "")))
                 .apply();
         log("로그인 페이지: " + su.getScheme() + "://" + host + su.getRawPath() + " / 돌아올 주소: " + callback);
         return url;
@@ -138,6 +139,7 @@ final class V2 {
             SharedPreferences.Editor e = sp.edit()
                     .putString("oauth", oauth)
                     .putString("thinq2", sp.getString("pendingThinq2", ""))
+                    .putString("thinq1", sp.getString("pendingThinq1", ""))
                     .remove("userNo").remove("access");
             if (p.containsKey("refresh_token")) {
                 e.putString("refresh", p.get("refresh_token"));
@@ -354,26 +356,31 @@ final class V2 {
             if (preferAlias != null && preferAlias.equals(d.optString("alias"))) { dev = d; break; }
         }
         if (dev == null) throw new V2Exception("이 계정에서 건조기를 찾지 못했어요");
-        if (!"thinq2".equalsIgnoreCase(dev.optString("platformType", "thinq2"))) {
-            throw new V2Exception("이 건조기는 구형(ThinQ1) 방식이라 추가 정보를 지원하지 않아요");
-        }
-
-        JSONObject snapAll = dev.optJSONObject("snapshot");
-        if (snapAll == null) throw new V2Exception("건조기 상태 정보가 없어요");
-        JSONObject snap = snapAll.optJSONObject("washerDryer");
-        if (dev.optInt("deviceType") == 223 || snap == null) {
-            JSONObject s2 = snapAll.optJSONObject("dryer");
-            if (s2 != null) snap = s2;
-        }
-        if (snap == null) snap = snapAll;
+        boolean v1 = !"thinq2".equalsIgnoreCase(dev.optString("platformType", "thinq2"));
 
         JSONObject model = loadJson(dev.optString("modelJsonUri", dev.optString("modelJsonUrl", "")));
         if (model.optJSONObject("dryer") != null && model.optJSONObject("dryer").has("MonitoringValue")) {
             model = model.getJSONObject("dryer");
         }
         Map<String, String> lang = new java.util.HashMap<>();
+        addLang(lang, loadJson(result.optString("langPackCommonUri", "")));
         addLang(lang, loadJson(dev.optString("langPackProductTypeUri", dev.optString("langPackProductTypeUrl", ""))));
         addLang(lang, loadJson(dev.optString("langPackModelUri", dev.optString("langPackModelUrl", ""))));
+
+        JSONObject snap;
+        if (v1) {
+            log("구형(ThinQ1) 건조기: 모니터링 방식으로 상태를 받아요");
+            snap = monitorV1(dev.optString("deviceId"), model, access, user);
+        } else {
+            JSONObject snapAll = dev.optJSONObject("snapshot");
+            if (snapAll == null) throw new V2Exception("건조기 상태 정보가 없어요");
+            snap = snapAll.optJSONObject("washerDryer");
+            if (dev.optInt("deviceType") == 223 || snap == null) {
+                JSONObject s2 = snapAll.optJSONObject("dryer");
+                if (s2 != null) snap = s2;
+            }
+            if (snap == null) snap = snapAll;
+        }
 
         List<Item> out = describe(model, snap, lang);
         JSONArray save = new JSONArray();
@@ -383,6 +390,116 @@ final class V2 {
                 .putBoolean("itemsRunning", running)
                 .apply();
         return out;
+    }
+
+    // ------------------------------------------------------------------ 구형(ThinQ1) 모니터링
+
+    private String thinq1Base() throws Exception {
+        String b = sp.getString("thinq1", "");
+        if (b.isEmpty() || "/".equals(b)) {
+            JSONObject gw = gateway();
+            b = slash(gw.optString("thinq1Uri", ""));
+            sp.edit().putString("thinq1", b).apply();
+        }
+        if (b.length() < 10) throw new V2Exception("구형 서버 주소를 받지 못했어요");
+        return b;
+    }
+
+    /** 구형 서버(lgedm) 요청: 본문과 응답이 lgedmRoot로 감싸져 있다 */
+    private JSONObject lgedm(String step, String path, JSONObject data, String access, String user) throws Exception {
+        Map<String, String> h = thinqHeaders(access, user);
+        h.put("x-thinq-security-key", "nuts_securitykey");
+        String res = http(step, "POST", join(thinq1Base(), path), h, new JSONObject().put("lgedmRoot", data).toString());
+        JSONObject root = new JSONObject(res).optJSONObject("lgedmRoot");
+        if (root == null) throw new V2Exception("구형 서버 응답이 비어 있어요");
+        String cd = root.optString("returnCd", "0000");
+        if (!"0000".equals(cd)) {
+            if ("0106".equals(cd)) throw new V2Exception("건조기가 꺼져 있거나 인터넷에 연결돼 있지 않아요 (0106)");
+            if ("0102".equals(cd) || "0110".equals(cd)) {
+                sp.edit().remove("access").apply();
+                throw new V2Exception("LG 인증이 만료됐어요 (" + cd + "). 잠시 후 다시 시도해 주세요.");
+            }
+            throw new V2Exception("구형 서버 오류 (" + cd + " " + root.optString("returnMsg") + ")");
+        }
+        return root;
+    }
+
+    /** 모니터링 시작 → 결과 받기(최대 6번) → 중지. 받은 데이터를 모델 정의로 풀어 키-값으로 돌려준다 */
+    private JSONObject monitorV1(String deviceId, JSONObject model, String access, String user) throws Exception {
+        String workId = UUID.randomUUID().toString();
+        JSONObject start = new JSONObject().put("cmd", "Mon").put("cmdOpt", "Start")
+                .put("deviceId", deviceId).put("workId", workId);
+        JSONObject sr = lgedm("rtiMon start", "rti/rtiMon", start, access, user);
+        String wid = sr.optString("workId", workId);
+        byte[] data = null;
+        try {
+            for (int i = 0; i < 6 && data == null; i++) {
+                Thread.sleep(i == 0 ? 1500 : 2000);
+                JSONObject req = new JSONObject().put("workList",
+                        new JSONArray().put(new JSONObject().put("deviceId", deviceId).put("workId", wid)));
+                JSONObject rr = lgedm("rtiResult", "rti/rtiResult", req, access, user);
+                Object wl = rr.opt("workList");
+                JSONObject w = wl instanceof JSONArray ? ((JSONArray) wl).optJSONObject(0)
+                        : wl instanceof JSONObject ? (JSONObject) wl : null;
+                if (w == null || !w.has("returnCode")) continue;   // 아직 준비 중
+                String rc = w.optString("returnCode");
+                if (!"0000".equals(rc)) {
+                    if ("0106".equals(rc)) throw new V2Exception("건조기가 꺼져 있거나 인터넷에 연결돼 있지 않아요 (0106)");
+                    throw new V2Exception("건조기 상태를 받지 못했어요 (" + rc + ")");
+                }
+                String rd = w.optString("returnData", "");
+                if (!rd.isEmpty()) data = android.util.Base64.decode(rd, android.util.Base64.DEFAULT);
+            }
+        } finally {
+            try {
+                lgedm("rtiMon stop", "rti/rtiMon", new JSONObject().put("cmd", "Mon").put("cmdOpt", "Stop")
+                        .put("deviceId", deviceId).put("workId", wid), access, user);
+            } catch (Exception ignored) { }
+        }
+        if (data == null) throw new V2Exception("건조기가 상태를 보내지 않았어요. 건조기 전원이 켜져 있을 때 다시 시도해 주세요.");
+        JSONObject decoded = decodeV1(model, data);
+        String d = decoded.toString();
+        log("받은 상태(" + data.length + "바이트): " + (d.length() > 500 ? d.substring(0, 500) + "…" : d));
+        return decoded;
+    }
+
+    private static JSONObject decodeV1(JSONObject model, byte[] data) throws Exception {
+        JSONObject mon = model.optJSONObject("Monitoring");
+        String type = mon == null ? "" : mon.optString("type");
+        JSONArray proto = mon == null ? null : mon.optJSONArray("protocol");
+        log("모델 모니터링 형식: " + type);
+        JSONObject out = new JSONObject();
+        if ("BINARY(BYTE)".equals(type) || "BINARY(HEX)".equals(type)) {
+            int[] vals;
+            if ("BINARY(HEX)".equals(type)) {
+                String[] parts = new String(data, StandardCharsets.UTF_8).trim().split(",");
+                vals = new int[parts.length];
+                for (int i = 0; i < parts.length; i++) {
+                    try { vals[i] = Integer.parseInt(parts[i].trim(), 16); } catch (Exception e) { vals[i] = 0; }
+                }
+            } else {
+                vals = new int[data.length];
+                for (int i = 0; i < data.length; i++) vals[i] = data[i] & 0xFF;
+            }
+            if (proto != null) for (int i = 0; i < proto.length(); i++) {
+                JSONObject it = proto.optJSONObject(i);
+                if (it == null) continue;
+                int st = it.optInt("startByte"), len = it.optInt("length", 1);
+                if (st + len > vals.length) continue;
+                long v = 0;
+                for (int k = st; k < st + len; k++) v = (v << 8) + vals[k];
+                out.put(it.optString("value"), String.valueOf(v));
+            }
+            return out;
+        }
+        // JSON 형식
+        String txt = new String(data, StandardCharsets.UTF_8).trim();
+        if (txt.startsWith("{")) {
+            JSONObject j = new JSONObject(txt);
+            if (j.optJSONObject("washerDryer") != null) return j.getJSONObject("washerDryer");
+            return j;
+        }
+        throw new V2Exception("이 건조기의 상태 형식(" + type + ")은 아직 해석하지 못해요. 로그를 알려주세요.");
     }
 
     static List<Item> parseCached(String s) {
@@ -400,6 +517,7 @@ final class V2 {
     private static List<Item> describe(JSONObject model, JSONObject snap, Map<String, String> lang) {
         List<Item> out = new ArrayList<>();
         JSONObject mv = model.optJSONObject("MonitoringValue");
+        if (mv == null) mv = model.optJSONObject("Value");   // 구형(ThinQ1) 모델 정의
         JSONObject cfg = model.optJSONObject("Config");
         if (mv == null) mv = new JSONObject();
         if (cfg == null) cfg = new JSONObject();
@@ -414,11 +532,10 @@ final class V2 {
         if (smart != null && !smart.equals(course)) out.add(new Item("다운로드 코스", smart));
         // 그 밖의 설정값
         String[][] enums = {
-                {"진행 단계", "processState"},
-                {"건조 정도", "dryLevel"},
-                {"온도", "tempControl"},
-                {"온도", "temp"},
-                {"절약 모드", "ecoHybrid"},
+                {"진행 단계", "processState"}, {"진행 단계", "ProcessState"},
+                {"건조 정도", "dryLevel"}, {"건조 정도", "DryLevel"},
+                {"온도", "tempControl"}, {"온도", "TempControl"}, {"온도", "temp"},
+                {"절약 모드", "ecoHybrid"}, {"절약 모드", "EcoHybrid"},
         };
         java.util.HashSet<String> used = new java.util.HashSet<>();
         for (String[] e : enums) {
@@ -445,6 +562,9 @@ final class V2 {
         if (val.isEmpty() || "NOT_SELECTED".equals(val) || "-".equals(val)) return null;
         JSONObject def = mv.optJSONObject(key);
         String ref = def == null ? null : def.optString("ref", null);
+        if (ref == null && def != null && def.optJSONArray("option") != null) {
+            ref = def.optJSONArray("option").optString(0, null);   // 구형: option[0]이 참조 표 이름
+        }
         JSONObject table = ref == null ? null : model.optJSONObject(ref);
         JSONObject entry = table == null ? null : table.optJSONObject(val);
         if (entry == null) return pretty(val);
@@ -464,6 +584,9 @@ final class V2 {
         JSONObject map = def == null ? null : def.optJSONObject("valueMapping");
         JSONObject e = map == null ? null : map.optJSONObject(val);
         String label = e == null ? "" : e.optString("label", "");
+        if (label.isEmpty() && def != null && def.optJSONObject("option") != null) {
+            label = def.optJSONObject("option").optString(val, "");   // 구형: option {"0":"@..."}
+        }
         if (label.contains("NOT_SELECTED") || label.endsWith("_NO_W")) return null;
         String text = label.isEmpty() ? null : lang.get(label);
         if (text != null) return clean(text);
