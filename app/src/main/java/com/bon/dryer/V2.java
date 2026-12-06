@@ -543,8 +543,67 @@ final class V2 {
             String v = enumName(mv, snap, e[1], lang);
             if (v != null) { out.add(new Item(e[0], v)); used.add(e[0]); }
         }
+        // 켜져 있는 부가 옵션 (구형: Option1~3 비트)
+        String opts = bitOptions(mv, snap, lang);
+        if (opts != null) out.add(new Item("옵션", opts));
         if (out.isEmpty()) out.add(new Item("정보", "이 건조기에서는 추가 정보를 찾지 못했어요"));
         return out;
+    }
+
+    private static final Map<String, String> OPTION_NAMES = new java.util.HashMap<>();
+    static {
+        OPTION_NAMES.put("AntiCrease", "구김 방지");
+        OPTION_NAMES.put("CreaseCare", "구김 케어");
+        OPTION_NAMES.put("ChildLock", "잠금");
+        OPTION_NAMES.put("DampDryBeep", "덜 마름 알림");
+        OPTION_NAMES.put("DelayStart", "예약");
+        OPTION_NAMES.put("Reservation", "예약");
+        OPTION_NAMES.put("DoorLock", "문 잠김");
+        OPTION_NAMES.put("HandIron", "다림질 쉽게");
+        OPTION_NAMES.put("SelfClean", "자동 세척");
+        OPTION_NAMES.put("Steam", "스팀");
+        OPTION_NAMES.put("SteamSoftener", "스팀 유연");
+        OPTION_NAMES.put("RemoteStart", "원격 시작");
+        OPTION_NAMES.put("TurboWash", "터보워시");
+        OPTION_NAMES.put("PreWash", "애벌빨래");
+        OPTION_NAMES.put("MedicRinse", "헹굼+");
+        OPTION_NAMES.put("EnergySaving", "절전");
+        OPTION_NAMES.put("TimeDry", "시간 건조");
+    }
+
+    /** 옵션 비트 중 켜진(1) 것의 이름을 모은다. 켜진 옵션이 없으면 null(표시 안 함) */
+    private static String bitOptions(JSONObject mv, JSONObject snap, Map<String, String> lang) {
+        List<String> on = new ArrayList<>();
+        Iterator<String> keys = mv.keys();
+        List<String> optKeys = new ArrayList<>();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            if (k.matches("Option\\d")) optKeys.add(k);
+        }
+        java.util.Collections.sort(optKeys);
+        for (String k : optKeys) {
+            JSONObject def = mv.optJSONObject(k);
+            JSONArray bits = def == null ? null : def.optJSONArray("option");
+            if (bits == null || !"bit".equalsIgnoreCase(def.optString("type"))) continue;
+            long raw;
+            try { raw = Long.parseLong(snap.optString(k, "0")); } catch (Exception e) { continue; }
+            for (int i = 0; i < bits.length(); i++) {
+                JSONObject b = bits.optJSONObject(i);
+                if (b == null) continue;
+                String name = b.optString("value");
+                if (name.isEmpty() || name.startsWith("Door") || name.contains("Detergent") || name.contains("Softener")) continue;
+                int start = b.optInt("startbit"), len = b.optInt("length", 1);
+                long v = (raw >> start) & ((1L << len) - 1);
+                if (v == 0) continue;
+                String label = OPTION_NAMES.get(name);
+                if (label == null) {
+                    String t = lang.get(name);
+                    label = t != null ? clean(t) : name.replaceAll("([a-z])([A-Z])", "$1 $2");
+                }
+                if (!on.contains(label)) on.add(label);
+            }
+        }
+        return on.isEmpty() ? null : String.join(", ", on);
     }
 
     private static String refKey(JSONObject mv, JSONObject cfg, String[] cfgKeys, String[] fallback) {
@@ -570,7 +629,10 @@ final class V2 {
         if (entry == null) return "0".equals(val) ? null : pretty(val);   // 0 = 선택 안 함
         String name = entry.optString("name", entry.optString("label", ""));
         String text = name.isEmpty() ? null : lang.get(name);
-        if (text != null) return clean(text);
+        if (text != null) {
+            String t = clean(text);
+            return t.isEmpty() || "-".equals(t) ? null : t;
+        }
         String comment = entry.optString("_comment", "");
         if (!comment.isEmpty()) return comment;
         return pretty(name.isEmpty() ? val : name);
