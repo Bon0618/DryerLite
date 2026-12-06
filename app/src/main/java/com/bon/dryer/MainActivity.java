@@ -602,7 +602,7 @@ public class MainActivity extends Activity {
 
     private void settingsMenu() {
         String[] items = {"지금 새로고침", "건조기 다시 선택", "기능 정보 다시 받기", "토큰 다시 입력(초기화)",
-                v2.loggedIn() ? "추가 정보 로그아웃" : "추가 정보 켜기(LG 로그인)"};
+                v2.loggedIn() ? "추가 정보 로그아웃" : "추가 정보 켜기(LG 로그인)", "추가 정보 로그 복사"};
         new AlertDialog.Builder(this)
                 .setItems(items, (d, w) -> {
                     switch (w) {
@@ -623,6 +623,7 @@ public class MainActivity extends Activity {
                             if (v2.loggedIn()) { v2.logout(); show(); toast("추가 정보 연결을 해제했어요"); }
                             else v2LoginDialog();
                             break;
+                        case 5: copyV2Log(); break;
                     }
                 }).show();
     }
@@ -767,8 +768,11 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("로그인", null)
                 .setNegativeButton("취소", null)
+                .setNeutralButton("로그 복사", null)
                 .create();
-        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        d.setOnShowListener(x -> {
+            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> copyV2Log());
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String u = id.getText().toString().trim();
             String p = pw.getText().toString();
             if (u.isEmpty() || p.isEmpty()) { msg.setText("이메일과 비밀번호를 넣어 주세요."); return; }
@@ -793,8 +797,18 @@ public class MainActivity extends Activity {
                     });
                 }
             });
-        }));
+            });
+        });
         d.show();
+    }
+
+    private void copyV2Log() {
+        String text = V2.logText(this);
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("DryerLite log", text));
+            toast("로그를 복사했어요 (아이디·토큰은 가려져 있어요)");
+        }
     }
 
     private void askNotifyPermission() {

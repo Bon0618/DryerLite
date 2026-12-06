@@ -97,7 +97,22 @@ final class V2 {
     // ------------------------------------------------------------------ 로그인
 
     void login(String username, String password) throws Exception {
+        addSecret(username);
+        try {
+            login0(username, password);
+            log("로그인 성공");
+        } catch (Exception e) {
+            log("로그인 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
+            throw e;
+        }
+    }
+
+    private void login0(String username, String password) throws Exception {
+        log("로그인 시작 (국가 " + country + ", 언어 " + language + ")");
         JSONObject gw = gateway();
+        log("gateway: empSpxUri=" + gw.optString("empSpxUri") + ", empTermsUri=" + gw.optString("empTermsUri")
+                + ", thinq2Uri=" + gw.optString("thinq2Uri") + ", empUri=" + gw.optString("empUri")
+                + ", uris=" + (gw.optJSONObject("uris") == null ? "없음" : gw.optJSONObject("uris").toString()));
         String spx = slash(gw.getString("empSpxUri"));
         String terms = slash(gw.getString("empTermsUri"));
 
@@ -120,7 +135,7 @@ final class V2 {
         pre.put("user_auth2", sha512(password));
         pre.put("log_param", "login request / user_id : " + username
                 + " / third_party : null / svc_list : SVC202,SVC710 / 3rd_service : ");
-        JSONObject preRes = new JSONObject(http("POST", spx + "preLogin", h, form(pre)));
+        JSONObject preRes = new JSONObject(http("preLogin", "POST", join(spx, "preLogin"), h, form(pre)));
         if (!preRes.has("encrypted_pw")) throw new V2Exception("로그인 준비에 실패했어요");
         h.put("X-Signature", preRes.optString("signature"));
         h.put("X-Timestamp", preRes.optString("tStamp"));
@@ -130,7 +145,7 @@ final class V2 {
         sess.put("user_auth2", preRes.getString("encrypted_pw"));
         sess.put("password_hash_prameter_flag", "Y");
         sess.put("svc_list", "SVC202,SVC710");
-        JSONObject acc = new JSONObject(http("POST", terms + "emp/v2.0/account/session/" + enc(username), h, form(sess)));
+        JSONObject acc = new JSONObject(http("account", "POST", join(terms, "emp/v2.0/account/session/" + enc(username)), h, form(sess)));
         if (!acc.has("account") || acc.has("error")) {
             JSONObject e = acc.optJSONObject("error");
             String code = e == null ? "" : e.optString("code");
@@ -144,7 +159,7 @@ final class V2 {
         JSONObject account = acc.getJSONObject("account");
 
         // 3) 서명용 비밀키
-        JSONObject sk = new JSONObject(http("GET", spx + "searchKey?key_name=OAUTH_SECRETKEY&sever_type=OP", null, null));
+        JSONObject sk = new JSONObject(http("searchKey", "GET", join(spx, "searchKey?key_name=OAUTH_SECRETKEY&sever_type=OP"), null, null));
         String secret = sk.getString("returnData");
 
         // 4) 토큰 발급
@@ -165,7 +180,7 @@ final class V2 {
         eh.put("X-Device-Type", "M01");
         eh.put("X-Device-Platform", "ADR");
         eh.put("Content-Type", "application/x-www-form-urlencoded");
-        JSONObject tok = new JSONObject(http("POST", EMP_SESS_URL, eh, body));
+        JSONObject tok = new JSONObject(http("empsession", "POST", EMP_SESS_URL, eh, body));
         if (tok.optInt("status", -1) != 1 || tok.optString("refresh_token").isEmpty()) {
             throw new V2Exception("로그인 토큰을 받지 못했어요");
         }
@@ -182,19 +197,20 @@ final class V2 {
         userNo();
     }
 
+    /** wideq와 같이 게이트웨이의 empOauthBaseUri를 쓰고, 없을 때만 다른 값을 쓴다 */
     private static String oauthBase(JSONObject gw, JSONObject tok) {
-        String o = tok.optString("oauth2_backend_url", "");
-        if (o.isEmpty()) {
-            JSONObject uris = gw.optJSONObject("uris");
-            if (uris != null) o = uris.optString("empOauthBaseUri", "");
-        }
+        String o = "";
+        JSONObject uris = gw.optJSONObject("uris");
+        if (uris != null) o = uris.optString("empOauthBaseUri", "");
         if (o.isEmpty()) o = gw.optString("empOauthBaseUri", "");
+        if (o.isEmpty()) o = tok.optString("oauth2_backend_url", "");
         if (o.isEmpty()) o = gw.optString("empUri", "");
-        return o.endsWith("/") ? o.substring(0, o.length() - 1) : o;
+        log("oauth base = " + o);
+        return o;
     }
 
     private JSONObject gateway() throws Exception {
-        JSONObject r = new JSONObject(http("GET", GATEWAY_URL, thinqHeaders(null, null), null));
+        JSONObject r = new JSONObject(http("gateway", "GET", GATEWAY_URL, thinqHeaders(null, null), null));
         if (!"0000".equals(r.optString("resultCode"))) throw new V2Exception("LG 서버 연결에 실패했어요 (" + r.optString("resultCode") + ")");
         return r.getJSONObject("result");
     }
@@ -218,7 +234,7 @@ final class V2 {
         h.put("Content-Type", "application/x-www-form-urlencoded");
         String res;
         try {
-            res = http("POST", sp.getString("oauth", "") + AUTH_PATH, h, body);
+            res = http("token", "POST", join(sp.getString("oauth", ""), AUTH_PATH), h, body);
         } catch (HttpError e) {
             if (e.code == 400 || e.code == 401) {
                 sp.edit().remove("refresh").remove("access").apply();
@@ -248,7 +264,7 @@ final class V2 {
         h.put("X-Device-Platform", "ADR");
         h.put("x-lge-oauth-date", ts);
         h.put("x-lge-oauth-signature", hmacSha1(USER_INFO + "\n" + ts, OAUTH_SECRET_KEY));
-        JSONObject j = new JSONObject(http("GET", sp.getString("oauth", "") + USER_INFO, h, null));
+        JSONObject j = new JSONObject(http("profile", "GET", join(sp.getString("oauth", ""), USER_INFO), h, null));
         JSONObject acc = j.optJSONObject("account");
         if (j.optInt("status", -1) != 1 || acc == null) throw new V2Exception("사용자 정보를 받지 못했어요");
         u = acc.optString("userNo");
@@ -287,6 +303,18 @@ final class V2 {
      * @param force true면 수동(5분 간격), false면 자동(6분 간격)
      */
     List<Item> fetch(String preferAlias, boolean force, boolean running) throws Exception {
+        addSecret(account());
+        try {
+            List<Item> r = fetch0(preferAlias, force, running);
+            log("추가 정보 " + r.size() + "개 받음");
+            return r;
+        } catch (Exception e) {
+            log("추가 정보 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
+            throw e;
+        }
+    }
+
+    private List<Item> fetch0(String preferAlias, boolean force, boolean running) throws Exception {
         long since = System.currentTimeMillis() - lastFetch();
         if (since < (force ? MIN_INTERVAL_MS : AUTO_INTERVAL_MS)) {
             throw new V2Exception("LG 차단을 피하려고 5분에 한 번만 받아요. "
@@ -295,7 +323,7 @@ final class V2 {
         String access = accessToken();
         String user = userNo();
         sp.edit().putLong("lastFetch", System.currentTimeMillis()).apply();
-        JSONObject r = new JSONObject(http("GET", sp.getString("thinq2", "") + "service/application/dashboard",
+        JSONObject r = new JSONObject(http("dashboard", "GET", join(sp.getString("thinq2", ""), "service/application/dashboard"),
                 thinqHeaders(access, user), null));
         String code = r.optString("resultCode");
         if (!"0000".equals(code)) {
@@ -470,7 +498,7 @@ final class V2 {
             if (f.exists()) return new JSONObject(readAll(new FileInputStream(f)));
         } catch (Exception ignored) { }
         try {
-            String s = http("GET", url, null, null);
+            String s = http("model", "GET", url, null, null);
             if (s.startsWith("﻿")) s = s.substring(1);
             JSONObject j = new JSONObject(s);
             try (FileOutputStream fo = new FileOutputStream(f)) {
@@ -492,7 +520,19 @@ final class V2 {
         }
     }
 
-    private static String http(String method, String url, Map<String, String> headers, String body) throws IOException {
+    private static String http(String step, String method, String url, Map<String, String> headers, String body) throws IOException {
+        long t0 = System.currentTimeMillis();
+        try {
+            String r = http0(method, url, headers, body, step);
+            return r;
+        } catch (IOException e) {
+            log(step + " " + method + " " + url + " → 실패: " + e.getClass().getSimpleName() + " " + e.getMessage()
+                    + " (" + (System.currentTimeMillis() - t0) + "ms)");
+            throw e;
+        }
+    }
+
+    private static String http0(String method, String url, Map<String, String> headers, String body, String step) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setRequestMethod(method);
@@ -508,6 +548,13 @@ final class V2 {
             int code = c.getResponseCode();
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String s = in == null ? "" : readAll(in);
+            if ("model".equals(step)) {
+                log(step + " " + method + " " + url + " → " + code + " (" + s.length() + "자)");
+            } else if ("dashboard".equals(step)) {
+                log(step + " " + method + " " + url + " → " + code + " " + summarizeDashboard(s));
+            } else {
+                log(step + " " + method + " " + url + " → " + code + " " + (s.length() > 400 ? s.substring(0, 400) + "…" : s));
+            }
             if (code >= 400) {
                 // 오류 본문이 JSON이면 호출한 쪽이 해석하도록 그대로 돌려준다
                 if (s.trim().startsWith("{") && (s.contains("\"error\"") || s.contains("resultCode"))) return s;
@@ -549,6 +596,15 @@ final class V2 {
 
     private static String slash(String s) { return s.endsWith("/") ? s : s + "/"; }
 
+    /** 파이썬 urljoin과 같은 규칙(RFC 3986)으로 주소를 합친다. "/x"는 호스트 바로 아래로 간다. */
+    private static String join(String base, String rel) {
+        try {
+            return java.net.URI.create(base).resolve(rel).toString();
+        } catch (Exception e) {
+            return base + rel;
+        }
+    }
+
     private static String lgDate() {
         SimpleDateFormat f = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss '+0000'", Locale.US);
         f.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -579,11 +635,91 @@ final class V2 {
         }
     }
 
+    // ------------------------------------------------------------------ 로그 (개인정보 가림)
+
+    private static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
+    private static final java.util.Set<String> SECRETS = new java.util.HashSet<>();
+    private static final String[] SECRET_KEYS = {
+            "access_token", "refresh_token", "encrypted_pw", "signature", "tStamp", "loginSessionID",
+            "userID", "userNo", "user_no", "userId", "returnData", "user_auth2", "email", "displayUserID",
+            "userNickName", "userName", "phoneNo", "birthday", "x-emp-token", "macAddress", "ssid",
+            "deviceId", "homeId", "jsessionId", "id_token"};
+
+    /** 로그에서 가릴 문자열(아이디 등)을 등록한다 */
+    static synchronized void addSecret(String s) {
+        if (s == null || s.length() < 3) return;
+        SECRETS.add(s);
+        SECRETS.add(enc(s));
+        int at = s.indexOf('@');
+        if (at > 0) SECRETS.add(s.substring(0, at));
+    }
+
+    static String mask(String s) {
+        if (s == null) return "";
+        synchronized (V2.class) {
+            for (String sec : SECRETS) if (sec.length() >= 3) s = s.replace(sec, "＊＊＊");
+        }
+        for (String k : SECRET_KEYS) {
+            s = s.replaceAll("(\"" + k + "\"\\s*:\\s*)\"[^\"]*\"", "$1\"＊＊＊\"");
+            s = s.replaceAll("(\"" + k + "\"\\s*:\\s*)(\\d+)", "$1＊＊＊");
+        }
+        s = s.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "＊＊＊@＊＊＊");
+        s = s.replaceAll("[A-Za-z0-9._%+-]+%40[A-Za-z0-9.-]+", "＊＊＊%40＊＊＊");
+        return s;
+    }
+
+    static synchronized void log(String line) {
+        String t = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        LOG.addLast(t + " " + mask(line));
+        while (LOG.size() > 80) LOG.removeFirst();
+    }
+
+    static synchronized String logText(Context c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[DryerLite 추가 정보 로그]\n");
+        try {
+            sb.append("앱 ").append(c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName);
+        } catch (Exception ignored) { }
+        sb.append(" / Android ").append(android.os.Build.VERSION.RELEASE)
+                .append(" / ").append(new Prefs(c).country()).append("\n");
+        if (LOG.isEmpty()) sb.append("(기록 없음)\n");
+        for (String l : LOG) sb.append(l).append('\n');
+        return sb.toString();
+    }
+
+    private static String summarizeDashboard(String s) {
+        try {
+            JSONObject j = new JSONObject(s);
+            JSONObject r = j.optJSONObject("result");
+            JSONArray items = r == null ? null : r.optJSONArray("item");
+            StringBuilder sb = new StringBuilder("resultCode=" + j.optString("resultCode"));
+            if (items != null) {
+                sb.append(" 기기 ").append(items.length()).append("대:");
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject d = items.optJSONObject(i);
+                    if (d == null) continue;
+                    sb.append(" [type=").append(d.optInt("deviceType")).append(", ").append(d.optString("platformType"))
+                            .append(", model=").append(d.optString("modelName"));
+                    JSONObject snap = d.optJSONObject("snapshot");
+                    if (snap != null) {
+                        sb.append(", snapshot키=");
+                        Iterator<String> it = snap.keys();
+                        while (it.hasNext()) sb.append(it.next()).append(' ');
+                    }
+                    sb.append(']');
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return s.length() > 300 ? s.substring(0, 300) + "…" : s;
+        }
+    }
+
     static String friendly(Throwable t) {
         if (t instanceof V2Exception) return t.getMessage();
         if (t instanceof java.net.UnknownHostException || t instanceof java.net.SocketTimeoutException
                 || t instanceof java.net.ConnectException) return "인터넷 연결을 확인해 주세요.";
-        if (t instanceof HttpError) return "LG 서버가 요청을 거부했어요 (HTTP " + ((HttpError) t).code + ")";
+        if (t instanceof HttpError) return "LG 서버가 요청을 거부했어요 (HTTP " + ((HttpError) t).code + "). 설정 > 추가 정보 로그 복사로 자세한 내용을 볼 수 있어요.";
         if (t instanceof org.json.JSONException) return "LG 서버 응답을 해석하지 못했어요";
         return "추가 정보를 받지 못했어요: " + t.getClass().getSimpleName();
     }
