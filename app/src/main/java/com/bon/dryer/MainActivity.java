@@ -746,60 +746,65 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static final int REQ_LOGIN = 7;
+
     private void v2LoginDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(8), dp(22), 0);
-        TextView w = sub("ThinQ 앱과 같은 LG 계정(이메일)으로 로그인해요. 비밀번호는 저장하지 않고 로그인 토큰만 이 폰에 보관해요. "
-                + "LG가 언제든 막을 수 있는 비공식 방식이에요.");
-        w.setTextSize(13);
-        box.addView(w);
-        EditText id = input("LG 계정 이메일", false);
-        id.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        if (!v2.account().isEmpty()) id.setText(v2.account());
-        box.addView(id, lp(0, 12, 0, 0));
-        EditText pw = input("비밀번호", false);
-        box.addView(pw, lp(0, 8, 0, 0));
-        TextView msg = sub("");
-        msg.setTextColor(cDanger);
-        box.addView(msg, lp(0, 8, 0, 0));
-        AlertDialog d = new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this)
                 .setTitle("추가 정보 켜기")
-                .setView(box)
-                .setPositiveButton("로그인", null)
+                .setMessage("LG 계정 로그인 페이지가 열려요. ThinQ 앱과 같은 계정으로 로그인하면 끝이에요.\n\n"
+                        + "아이디·비밀번호는 LG 페이지에만 입력되고, 이 앱은 로그인 토큰만 받아 이 폰에 보관해요. "
+                        + "LG가 언제든 막을 수 있는 비공식 방식이에요.")
+                .setPositiveButton("로그인 페이지 열기", (d, w) -> openLoginPage())
                 .setNegativeButton("취소", null)
-                .setNeutralButton("로그 복사", null)
-                .create();
-        d.setOnShowListener(x -> {
-            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> copyV2Log());
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String u = id.getText().toString().trim();
-            String p = pw.getText().toString();
-            if (u.isEmpty() || p.isEmpty()) { msg.setText("이메일과 비밀번호를 넣어 주세요."); return; }
-            v.setEnabled(false);
-            msg.setTextColor(cSub);
-            msg.setText("로그인하는 중…");
-            io.execute(() -> {
-                try {
-                    v2.login(u, p);
-                    ui.post(() -> {
-                        d.dismiss();
-                        toast("추가 정보를 켰어요");
-                        show();
-                        fetchV2(false);
-                    });
-                } catch (Exception e) {
-                    String m = V2.friendly(e);
-                    ui.post(() -> {
-                        v.setEnabled(true);
-                        msg.setTextColor(cDanger);
-                        msg.setText(m);
-                    });
-                }
-            });
-            });
+                .setNeutralButton("로그 복사", (d, w) -> copyV2Log())
+                .show();
+    }
+
+    private void openLoginPage() {
+        toast("LG 로그인 페이지를 여는 중…");
+        io.execute(() -> {
+            try {
+                String url = v2.loginUrl();
+                String cb = v2.callbackPrefix();
+                ui.post(() -> startActivityForResult(new Intent(this, LoginActivity.class)
+                        .putExtra(LoginActivity.EXTRA_URL, url)
+                        .putExtra(LoginActivity.EXTRA_CALLBACK, cb), REQ_LOGIN));
+            } catch (Exception e) {
+                String m = V2.friendly(e);
+                ui.post(() -> showV2Error(m));
+            }
         });
-        d.show();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_LOGIN || res != RESULT_OK || data == null) return;
+        String result = data.getStringExtra(LoginActivity.EXTRA_RESULT);
+        if (result == null) return;
+        toast("로그인 확인 중…");
+        io.execute(() -> {
+            try {
+                v2.loginWithCallback(result);
+                ui.post(() -> {
+                    toast("추가 정보를 켰어요");
+                    show();
+                    fetchV2(false);
+                });
+            } catch (Exception e) {
+                String m = V2.friendly(e);
+                ui.post(() -> showV2Error(m));
+            }
+        });
+    }
+
+    private void showV2Error(String m) {
+        new AlertDialog.Builder(this)
+                .setTitle("추가 정보 로그인 실패")
+                .setMessage(m)
+                .setPositiveButton("확인", null)
+                .setNeutralButton("로그 복사", (d, w) -> copyV2Log())
+                .show();
     }
 
     private void copyV2Log() {

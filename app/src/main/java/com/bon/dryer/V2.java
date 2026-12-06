@@ -94,107 +94,115 @@ final class V2 {
             f.delete();
     }
 
-    // ------------------------------------------------------------------ 로그인
+    // ------------------------------------------------------------------ 로그인 (LG 로그인 페이지)
 
-    void login(String username, String password) throws Exception {
-        addSecret(username);
+    private static final String EMP_REDIRECT_URL = "lgaccount.lgsmartthinq:/";
+
+    /** LG 로그인 페이지 주소를 만든다. 로그인이 끝나면 callback() 주소로 돌아온다. (네트워크 필요) */
+    String loginUrl() throws Exception {
+        log("로그인 페이지 준비 (국가 " + country + ", 언어 " + language + ")");
+        JSONObject gw = gateway();
+        String spx = slash(gw.getString("empSpxUri"));
+        String callback = join(spx, "login/iabClose");
+        java.net.URI su = java.net.URI.create(join(spx, "login/signIn"));
+        String host = "us.m.lgaccount.com" + (su.getPort() > 0 ? ":" + su.getPort() : "");
+        Map<String, String> q = new LinkedHashMap<>();
+        q.put("country", country);
+        q.put("language", language);
+        q.put("client_id", CLIENT_ID);
+        q.put("svc_list", SVC_CODE);
+        q.put("svc_integrated", "Y");
+        q.put("show_thirdparty_login", "LGE,MYLG,GGL,AMZ,FBK,APPL");
+        q.put("division", "ha");
+        q.put("callback_url", callback);
+        q.put("oauth2State", UUID.randomUUID().toString().replace("-", ""));
+        q.put("show_select_country", "N");
+        String url = su.getScheme() + "://" + host + su.getRawPath() + "?" + form(q);
+        sp.edit().putString("pendingCallback", callback)
+                .putString("pendingOauth", oauthBase(gw, new JSONObject()))
+                .putString("pendingThinq2", slash(gw.getString("thinq2Uri")))
+                .apply();
+        log("로그인 페이지: " + su.getScheme() + "://" + host + su.getRawPath() + " / 돌아올 주소: " + callback);
+        return url;
+    }
+
+    String callbackPrefix() { return sp.getString("pendingCallback", "login/iabClose"); }
+
+    /** 로그인 페이지가 돌려준 주소에서 토큰을 꺼낸다 */
+    void loginWithCallback(String url) throws Exception {
         try {
-            login0(username, password);
+            Map<String, String> p = query(url);
+            log("로그인 결과 주소의 항목: " + p.keySet());
+            String oauth = p.containsKey("oauth2_backend_url") && !p.get("oauth2_backend_url").isEmpty()
+                    ? p.get("oauth2_backend_url") : sp.getString("pendingOauth", "");
+            SharedPreferences.Editor e = sp.edit()
+                    .putString("oauth", oauth)
+                    .putString("thinq2", sp.getString("pendingThinq2", ""))
+                    .remove("userNo").remove("access");
+            if (p.containsKey("refresh_token")) {
+                e.putString("refresh", p.get("refresh_token"));
+                if (p.containsKey("access_token")) {
+                    e.putString("access", p.get("access_token"))
+                            .putLong("accessExp", System.currentTimeMillis() + 50 * 60_000L);
+                }
+                e.apply();
+            } else if (p.containsKey("code")) {
+                e.apply();
+                Map<String, String> d = new LinkedHashMap<>();
+                d.put("code", p.get("code"));
+                d.put("grant_type", "authorization_code");
+                d.put("redirect_uri", EMP_REDIRECT_URL);
+                JSONObject j = new JSONObject(tokenRequest(d));
+                if (j.optString("refresh_token").isEmpty()) throw new V2Exception("로그인 토큰을 받지 못했어요");
+                sp.edit().putString("refresh", j.getString("refresh_token"))
+                        .putString("access", j.optString("access_token"))
+                        .putLong("accessExp", System.currentTimeMillis() + (j.optLong("expires_in", 3600) - 60) * 1000L)
+                        .apply();
+            } else {
+                throw new V2Exception("로그인 결과에 토큰이 없어요. 로그를 복사해 알려주세요.");
+            }
+            String u = userNo();
+            if (p.containsKey("user_number") && u.isEmpty()) sp.edit().putString("userNo", p.get("user_number")).apply();
+            sp.edit().putString("account", "LG 계정").remove("pendingCallback").apply();
             log("로그인 성공");
-        } catch (Exception e) {
-            log("로그인 실패: " + e.getClass().getSimpleName() + " " + e.getMessage());
-            throw e;
+        } catch (Exception ex) {
+            log("로그인 실패: " + ex.getClass().getSimpleName() + " " + ex.getMessage());
+            sp.edit().remove("refresh").remove("access").apply();
+            throw ex;
         }
     }
 
-    private void login0(String username, String password) throws Exception {
-        log("로그인 시작 (국가 " + country + ", 언어 " + language + ")");
-        JSONObject gw = gateway();
-        log("gateway: empSpxUri=" + gw.optString("empSpxUri") + ", empTermsUri=" + gw.optString("empTermsUri")
-                + ", thinq2Uri=" + gw.optString("thinq2Uri") + ", empUri=" + gw.optString("empUri")
-                + ", uris=" + (gw.optJSONObject("uris") == null ? "없음" : gw.optJSONObject("uris").toString()));
-        String spx = slash(gw.getString("empSpxUri"));
-        String terms = slash(gw.getString("empTermsUri"));
-
-        Map<String, String> h = new LinkedHashMap<>();
-        h.put("Accept", "application/json");
-        h.put("X-Application-Key", APPLICATION_KEY);
-        h.put("X-Client-App-Key", CLIENT_ID);
-        h.put("X-Lge-Svccode", "SVC709");
-        h.put("X-Device-Type", "M01");
-        h.put("X-Device-Platform", "ADR");
-        h.put("X-Device-Language-Type", "IETF");
-        h.put("X-Device-Publish-Flag", "Y");
-        h.put("X-Device-Country", country);
-        h.put("X-Device-Language", language);
-        h.put("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8");
-        h.put("Accept-Language", "en-US,en;q=0.9");
-
-        // 1) preLogin: 비밀번호 SHA-512 → 서버 암호화 값
-        Map<String, String> pre = new LinkedHashMap<>();
-        pre.put("user_auth2", sha512(password));
-        pre.put("log_param", "login request / user_id : " + username
-                + " / third_party : null / svc_list : SVC202,SVC710 / 3rd_service : ");
-        JSONObject preRes = new JSONObject(http("preLogin", "POST", join(spx, "preLogin"), h, form(pre)));
-        if (!preRes.has("encrypted_pw")) throw new V2Exception("로그인 준비에 실패했어요");
-        h.put("X-Signature", preRes.optString("signature"));
-        h.put("X-Timestamp", preRes.optString("tStamp"));
-
-        // 2) 계정 세션
-        Map<String, String> sess = new LinkedHashMap<>();
-        sess.put("user_auth2", preRes.getString("encrypted_pw"));
-        sess.put("password_hash_prameter_flag", "Y");
-        sess.put("svc_list", "SVC202,SVC710");
-        JSONObject acc = new JSONObject(http("account", "POST", join(terms, "emp/v2.0/account/session/" + enc(username)), h, form(sess)));
-        if (!acc.has("account") || acc.has("error")) {
-            JSONObject e = acc.optJSONObject("error");
-            String code = e == null ? "" : e.optString("code");
-            String msg = e == null ? "" : e.optString("message");
-            if (code.contains("MS.001.03") || msg.toLowerCase(Locale.ROOT).contains("password")) {
-                throw new V2Exception("아이디 또는 비밀번호가 맞지 않아요");
-            }
-            throw new V2Exception("LG 로그인에 실패했어요" + (code.isEmpty() ? "" : " (" + code + ")")
-                    + (msg.isEmpty() ? "" : "\n" + msg));
+    private static Map<String, String> query(String url) {
+        Map<String, String> m = new LinkedHashMap<>();
+        int qi = url.indexOf('?');
+        if (qi < 0) return m;
+        String q = url.substring(qi + 1);
+        int hash = q.indexOf('#');
+        if (hash >= 0) q = q.substring(0, hash);
+        for (String kv : q.split("&")) {
+            if (kv.isEmpty()) continue;
+            int eq = kv.indexOf('=');
+            try {
+                String k = java.net.URLDecoder.decode(eq < 0 ? kv : kv.substring(0, eq), "UTF-8");
+                String v = eq < 0 ? "" : java.net.URLDecoder.decode(kv.substring(eq + 1), "UTF-8");
+                m.put(k, v);
+            } catch (Exception ignored) { }
         }
-        JSONObject account = acc.getJSONObject("account");
+        return m;
+    }
 
-        // 3) 서명용 비밀키
-        JSONObject sk = new JSONObject(http("searchKey", "GET", join(spx, "searchKey?key_name=OAUTH_SECRETKEY&sever_type=OP"), null, null));
-        String secret = sk.getString("returnData");
-
-        // 4) 토큰 발급
-        Map<String, String> emp = new LinkedHashMap<>();
-        emp.put("account_type", account.optString("userIDType"));
-        emp.put("client_id", CLIENT_ID);
-        emp.put("country_code", account.optString("country"));
-        emp.put("username", account.optString("userID"));
-        String body = form(emp);
+    /** /oauth/1.0/oauth2/token 호출 (서명 포함) */
+    private String tokenRequest(Map<String, String> d) throws IOException, Exception {
+        String body = form(d);
         String ts = lgDate();
-        String sig = hmacSha1("/emp/oauth2/token/empsession?" + body + "\n" + ts, secret);
-        Map<String, String> eh = new LinkedHashMap<>();
-        eh.put("lgemp-x-app-key", OAUTH_CLIENT_KEY);
-        eh.put("lgemp-x-date", ts);
-        eh.put("lgemp-x-session-key", account.optString("loginSessionID"));
-        eh.put("lgemp-x-signature", sig);
-        eh.put("Accept", "application/json");
-        eh.put("X-Device-Type", "M01");
-        eh.put("X-Device-Platform", "ADR");
-        eh.put("Content-Type", "application/x-www-form-urlencoded");
-        JSONObject tok = new JSONObject(http("empsession", "POST", EMP_SESS_URL, eh, body));
-        if (tok.optInt("status", -1) != 1 || tok.optString("refresh_token").isEmpty()) {
-            throw new V2Exception("로그인 토큰을 받지 못했어요");
-        }
-        String oauth = oauthBase(gw, tok);
-        sp.edit()
-                .putString("refresh", tok.getString("refresh_token"))
-                .putString("access", tok.optString("access_token"))
-                .putLong("accessExp", System.currentTimeMillis() + (tok.optLong("expires_in", 3600) - 60) * 1000L)
-                .putString("oauth", oauth)
-                .putString("thinq2", slash(gw.getString("thinq2Uri")))
-                .putString("account", username)
-                .remove("userNo")
-                .apply();
-        userNo();
+        String sig = hmacSha1(AUTH_PATH + "?" + body + "\n" + ts, OAUTH_SECRET_KEY);
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("x-lge-appkey", CLIENT_ID);
+        h.put("x-lge-oauth-signature", sig);
+        h.put("x-lge-oauth-date", ts);
+        h.put("Accept", "application/json");
+        h.put("Content-Type", "application/x-www-form-urlencoded");
+        return http("token", "POST", join(sp.getString("oauth", ""), AUTH_PATH), h, body);
     }
 
     /** wideq와 같이 게이트웨이의 empOauthBaseUri를 쓰고, 없을 때만 다른 값을 쓴다 */
@@ -223,18 +231,9 @@ final class V2 {
         Map<String, String> d = new LinkedHashMap<>();
         d.put("grant_type", "refresh_token");
         d.put("refresh_token", refresh);
-        String body = form(d);
-        String ts = lgDate();
-        String sig = hmacSha1(AUTH_PATH + "?" + body + "\n" + ts, OAUTH_SECRET_KEY);
-        Map<String, String> h = new LinkedHashMap<>();
-        h.put("x-lge-appkey", CLIENT_ID);
-        h.put("x-lge-oauth-signature", sig);
-        h.put("x-lge-oauth-date", ts);
-        h.put("Accept", "application/json");
-        h.put("Content-Type", "application/x-www-form-urlencoded");
         String res;
         try {
-            res = http("token", "POST", join(sp.getString("oauth", ""), AUTH_PATH), h, body);
+            res = tokenRequest(d);
         } catch (HttpError e) {
             if (e.code == 400 || e.code == 401) {
                 sp.edit().remove("refresh").remove("access").apply();
@@ -243,6 +242,10 @@ final class V2 {
             throw e;
         }
         JSONObject j = new JSONObject(res);
+        if (j.optString("access_token").isEmpty()) {
+            sp.edit().remove("refresh").remove("access").apply();
+            throw new V2Exception("추가 정보 로그인이 만료됐어요. 다시 로그인해 주세요.");
+        }
         a = j.getString("access_token");
         sp.edit().putString("access", a)
                 .putLong("accessExp", System.currentTimeMillis() + (j.optLong("expires_in", 3600) - 60) * 1000L)
@@ -552,13 +555,15 @@ final class V2 {
                 log(step + " " + method + " " + url + " → " + code + " (" + s.length() + "자)");
             } else if ("dashboard".equals(step)) {
                 log(step + " " + method + " " + url + " → " + code + " " + summarizeDashboard(s));
+            } else if ("gateway".equals(step)) {
+                log(step + " " + method + " " + url + " → " + code + " " + safe(s, 0));
             } else {
-                log(step + " " + method + " " + url + " → " + code + " " + (s.length() > 400 ? s.substring(0, 400) + "…" : s));
+                log(step + " " + method + " " + url + " → " + code + " " + safe(s, 400));
             }
             if (code >= 400) {
                 // 오류 본문이 JSON이면 호출한 쪽이 해석하도록 그대로 돌려준다
                 if (s.trim().startsWith("{") && (s.contains("\"error\"") || s.contains("resultCode"))) return s;
-                throw new HttpError(code, s.length() > 200 ? s.substring(0, 200) : s);
+                throw new HttpError(code, safe(s, 120));
             }
             return s;
         } finally {
@@ -685,6 +690,51 @@ final class V2 {
         if (LOG.isEmpty()) sb.append("(기록 없음)\n");
         for (String l : LOG) sb.append(l).append('\n');
         return sb.toString();
+    }
+
+    private static final java.util.Set<String> ALLOW = new java.util.HashSet<>(java.util.Arrays.asList(
+            "resultCode", "returnCd", "code", "message", "status", "error", "errorCode", "error_description",
+            "userIDType", "countryCode", "languageCode", "platformType", "deviceType", "expires_in", "returnMsg"));
+
+    /** 응답에서 값은 모두 빼고, 허용한 항목(오류 코드 등)의 값만 남긴다 */
+    static String safe(String body, int max) {
+        String t = body == null ? "" : body.trim();
+        String out;
+        try {
+            if (t.startsWith("{")) out = safeObj(new JSONObject(t), 0);
+            else if (t.startsWith("[")) out = "[목록 " + new JSONArray(t).length() + "개]";
+            else if (t.isEmpty()) out = "(빈 응답)";
+            else {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("<title>([^<]{0,80})</title>").matcher(t);
+                out = "(JSON 아님, " + t.length() + "자" + (m.find() ? ", 제목: " + m.group(1).trim() : "") + ")";
+            }
+        } catch (Exception e) {
+            out = "(해석 불가, " + t.length() + "자)";
+        }
+        if (max > 0 && out.length() > max) out = out.substring(0, max) + "…";
+        return out;
+    }
+
+    private static String safeObj(JSONObject o, int depth) {
+        StringBuilder sb = new StringBuilder("{");
+        Iterator<String> it = o.keys();
+        boolean first = true;
+        while (it.hasNext()) {
+            String k = it.next();
+            if (!first) sb.append(", ");
+            first = false;
+            sb.append(k);
+            Object v = o.opt(k);
+            if (v instanceof JSONObject) {
+                sb.append(depth < 2 ? "=" + safeObj((JSONObject) v, depth + 1) : "={…}");
+            } else if (v instanceof JSONArray) {
+                sb.append("=[").append(((JSONArray) v).length()).append("개]");
+            } else if (ALLOW.contains(k)) {
+                String sv = String.valueOf(v);
+                sb.append('=').append(sv.length() > 80 ? sv.substring(0, 80) + "…" : sv);
+            }
+        }
+        return sb.append('}').toString();
     }
 
     private static String summarizeDashboard(String s) {
